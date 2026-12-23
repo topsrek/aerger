@@ -1,6 +1,7 @@
 // Werkzeugleiste: am Rand neben dem Brett (Querformat) bzw. unter dem Brett (Hochformat).
 // In niedrigen Fenstern ("rail": nur Symbole) und unten stehen die selteneren Punkte unter „Mehr“.
 import { Fragment } from 'preact';
+import { memo } from 'preact/compat';
 import { useEffect, useRef, useState } from 'preact/hooks';
 
 export type IconName = 'new' | 'undo' | 'players' | 'board' | 'rules' | 'settings' | 'stats' | 'winners' | 'collapse' | 'expand' | 'continue' | 'save' | 'load' | 'help' | 'info' | 'more';
@@ -51,7 +52,7 @@ function ToolButton({ tool, onDone, compact = false }: { tool: Tool; onDone?: ()
 
 export type ToolbarMode = 'side' | 'rail' | 'bottom';
 
-export function Toolbar({ tools, mode, collapsed, onCollapse, onOpenChange }: {
+export const Toolbar = memo(function Toolbar({ tools, mode, collapsed, onCollapse, onOpenChange }: {
   tools: Tool[]; mode: ToolbarMode; collapsed: boolean; onCollapse: (collapsed: boolean) => void; onOpenChange: (open: boolean) => void;
 }) {
   const [more, setMore] = useState(false);
@@ -95,4 +96,4 @@ export function Toolbar({ tools, mode, collapsed, onCollapse, onOpenChange }: {
       </div>
     </nav>
   );
-}
+});

@@ -40,7 +40,7 @@ for (let i = 0; i < 12; i++) {
   await p.waitForTimeout(1400);
   if (await p.locator('.piece.movable').count()) break;
 }
-await p.locator('.piece.movable').first().hover().catch(() => {});
+await p.locator('.piece.movable .body').first().hover({ timeout: 5000 }).catch(() => {});
 await p.waitForTimeout(200);
 await p.screenshot({ path: `${out}/02-board.png` });
 for (const [label, n] of [['Einstellungen', 3], ['Spieler', 4], ['Regeln', 5], ['Laden', 5.5]]) {

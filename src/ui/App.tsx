@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'preact/compat';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'preact/compat';
 import { usesOnlyOriginalRules } from '../core/game';
 import { Controller } from './controller';
 import {
@@ -11,7 +11,7 @@ import { Toolbar, type Tool, type ToolbarMode } from './Toolbar';
 
 type DialogName = 'players' | 'rules' | 'board' | 'settings' | 'stats' | 'save' | 'load' | 'info' | 'confirmNew' | 'confirmEnd' | 'loadError' | `help:${HelpTopic}`;
 
-const controller = new Controller();
+export const controller = new Controller();
 // Für Ablauftests (test/e2e) und Fehlersuche in der Konsole.
 (window as unknown as { aerger: Controller }).aerger = controller;
 
@@ -142,10 +142,13 @@ export function App() {
     const last = controller.slots().find(s => s.auto);
     return last ? [{ icon: 'continue', label: 'Weiterspielen', short: 'Weiter', action: () => controller.loadSlot(last.id), main: true }] : [];
   };
+  // Bewusst nicht von view abhängig: die Leiste soll nicht bei jedem Animationsschritt neu entstehen.
+  const canUndo = controller.canUndo;
+  const onCollapse = useCallback((c: boolean) => controller.updateSettings({ sidebarCollapsed: c }), []);
   const tools: Tool[] = useMemo(() => [
     { icon: 'new', label: 'Neues Spiel', short: 'Neu', shortcut: 'F2', action: newGame, primary: true, main: true },
     ...(playing ? [] : continueTool()),
-    { icon: 'undo', label: 'Zurück', shortcut: 'Strg+Z', action: () => controller.undo(), disabled: !controller.canUndo, main: true },
+    { icon: 'undo', label: 'Zurück', shortcut: 'Strg+Z', action: () => controller.undo(), disabled: !canUndo, main: true },
     { icon: 'players', label: 'Spieler', action: () => open('players'), main: true, gap: true },
     { icon: 'board', label: 'Brett', action: () => open('board') },
     { icon: 'rules', label: 'Regeln', action: () => open('rules'), main: true },
@@ -156,7 +159,7 @@ export function App() {
     { icon: 'stats', label: 'Statistik', action: () => open('stats') },
     { icon: 'help', label: 'Hilfe', shortcut: 'F1', action: () => open('help:rules'), gap: true },
     { icon: 'info', label: 'Info', action: () => { controller.sound.unlock(); controller.sound.play(SOUND.info); open('info'); } },
-  ], [playing, view]);
+  ], [playing, canUndo, dialog]);
 
   const props = { controller, close };
   return (
@@ -170,7 +173,7 @@ export function App() {
         )}
       </main>
       <Toolbar tools={tools} mode={mode} collapsed={controller.settings.sidebarCollapsed}
-        onCollapse={c => controller.updateSettings({ sidebarCollapsed: c })} onOpenChange={setMenuOpen} />
+        onCollapse={onCollapse} onOpenChange={setMenuOpen} />
       <input ref={file} type="file" accept=".erg,.json,application/json" hidden onChange={e => load(e.currentTarget as HTMLInputElement)} />
       {dialog === 'players' && <PlayersDialog {...props} />}
       {dialog === 'rules' && <RulesDialog {...props} />}
@@ -186,6 +189,9 @@ export function App() {
       {!dialog && view.winnersOpen && <WinnersDialog controller={controller} />}
       {!dialog && notice === 'changes' && <MessageDialog text="Die Änderungen werden nach dem nächsten Zug wirksam." close={() => controller.closeNotice()} />}
       {!dialog && notice === 'boardRejected' && <MessageDialog text="Ein Umschalten auf das 4-Spieler-Brett ist zur Zeit nicht möglich." close={() => controller.closeNotice()} />}
+      {!dialog && notice === 'notSaved' && <MessageDialog text="Der Browser kann gerade nicht speichern (Speicher voll oder gesperrt). Das Spiel läuft weiter, geht aber beim Schließen verloren. Unter „Laden“ lassen sich alte Spielstände löschen, unter „Speichern“ lässt sich die Partie als Datei exportieren." close={() => controller.closeNotice()} />}
+      {!dialog && notice === 'damaged' && <MessageDialog text="Ein Teil der gespeicherten Daten war beschädigt und konnte nicht geladen werden. Alles Lesbare ist da; das Beschädigte wurde nicht gelöscht, sondern im Browser-Speicher beiseitegelegt." close={() => controller.closeNotice()} />}
+      {!dialog && notice === 'failure' && <MessageDialog text="Im Spielablauf ist ein Fehler aufgetreten. Die Partie ist gesichert. Mit OK geht es weiter; hilft das nicht, nimmt „Zurück“ den letzten Schritt zurück." close={() => controller.closeNotice()} />}
       {!dialog && notice === 'noPlayers' && <MessageDialog text="Es spielt niemand mit. Bitte unter „Spieler“ mindestens einen Spieler einstellen." close={() => { controller.closeNotice(); open('players'); }} />}
     </div>
   );

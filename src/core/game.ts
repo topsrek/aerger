@@ -370,32 +370,68 @@ export class Game {
     this._player = player; this._die = die; this._awaitingMove = awaitingMove; this._attempts = attempts;
   }
 
+  // Von Hand kopiert statt structuredClone: Autosave, Rückgängig und die Vorausschau von
+  // „schwer“ rufen das bei jedem Zug auf (rund zehnmal schneller).
   snapshot(): GameData {
-    return structuredClone({
-      playerCount: this._playerCount, pieces: this.pieces, rules: this.rules, kinds: this.kinds, names: this.names,
+    return {
+      playerCount: this._playerCount, pieces: this.pieces.map(own => [...own]), rules: { ...this.rules }, kinds: [...this.kinds], names: [...this.names],
       player: this._player, die: this._die, awaitingMove: this._awaitingMove, attempts: this._attempts,
-      winners: this.winners, transitions: this._transitions, sixesInRow: this._sixesInRow,
-      pendingNames: this.pendingNames, pendingKinds: this.pendingKinds, pendingRules: this.pendingRules,
+      winners: [...this.winners], transitions: this._transitions, sixesInRow: this._sixesInRow,
+      pendingNames: this.pendingNames && [...this.pendingNames], pendingKinds: this.pendingKinds && [...this.pendingKinds],
+      pendingRules: this.pendingRules && { ...this.pendingRules },
       pendingBoard: this.pendingBoard, boardChangeRejected: this._boardChangeRejected,
-    });
+    };
   }
 
-  static restore(data: GameData): Game {
-    const d = structuredClone(data);
+  /** Stellt einen eigenen Schnappschuss wieder her. Fremde Daten (Datei, Browser-Speicher) über load(). */
+  static restore(d: GameData): Game {
     const g = new Game(d.playerCount, d.player);
-    g.pieces = d.pieces;
+    g.pieces = d.pieces.map(own => [...own]);
     g.rules = rules(d.rules);
     for (let p = 0; p < 6; p++) { g.kinds[p] = d.kinds[p]; g.names[p] = d.names[p]; }
     g._die = d.die; g._awaitingMove = d.awaitingMove; g._attempts = d.attempts;
     g.winners.push(...d.winners);
-    g._transitions = d.transitions; g._sixesInRow = d.sixesInRow ?? 0;
-    g.pendingNames = d.pendingNames; g.pendingKinds = d.pendingKinds;
+    g._transitions = d.transitions ?? 0; g._sixesInRow = d.sixesInRow ?? 0;
+    g.pendingNames = d.pendingNames ? [...d.pendingNames] : null; g.pendingKinds = d.pendingKinds ? [...d.pendingKinds] : null;
     g.pendingRules = d.pendingRules ? rules(d.pendingRules) : null;
-    g.pendingBoard = d.pendingBoard; g._boardChangeRejected = d.boardChangeRejected;
+    g.pendingBoard = d.pendingBoard ?? null; g._boardChangeRejected = d.boardChangeRejected ?? false;
     return g;
   }
 
+  /** Wie restore, prüft die Daten aber vorher; wirft bei allem, womit das Spiel später hängen bliebe. */
+  static load(data: unknown): Game {
+    if (!isGameData(data)) throw new Error('Ungültiger Spielstand.');
+    return Game.restore(data);
+  }
+
   clone(): Game { return Game.restore(this.snapshot()); }
+}
+
+const isInt = (v: unknown, min: number, max: number) => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
+const isRules = (v: unknown) => typeof v === 'object' && v !== null && !Array.isArray(v)
+  && Object.keys(ORIGINAL_RULES).every(k => ['undefined', 'boolean'].includes(typeof (v as Record<string, unknown>)[k]));
+const isSix = (v: unknown, valid: (x: unknown) => boolean) => Array.isArray(v) && v.length === 6 && v.every(valid);
+const isKind = (v: unknown) => isInt(v, 0, 2);
+const isName = (v: unknown) => typeof v === 'string';
+const isBoard = (v: unknown) => v === 4 || v === 6;
+const optional = (v: unknown, valid: (x: unknown) => boolean) => v === undefined || v === null || valid(v);
+
+/** Prüft einen Spielstand unbekannter Herkunft auf Vollständigkeit und Wertebereiche. */
+export function isGameData(data: unknown): data is GameData {
+  if (typeof data !== 'object' || data === null) return false;
+  const d = data as Record<keyof GameData, unknown>;
+  if (!isBoard(d.playerCount)) return false;
+  const players = d.playerCount as number, last = (players === 4 ? 40 : 48) + 3;
+  return isSix(d.pieces, own => Array.isArray(own) && own.length === 4 && own.every(at => isInt(at, -1, last)))
+    && isRules(d.rules) && isSix(d.kinds, isKind) && isSix(d.names, isName)
+    && isInt(d.player, 0, players - 1) && isInt(d.die, d.awaitingMove ? 1 : 0, 6)
+    && typeof d.awaitingMove === 'boolean' && isInt(d.attempts, 0, Number.MAX_SAFE_INTEGER)
+    && Array.isArray(d.winners) && d.winners.every(w => isInt(w, 0, players - 1)) && new Set(d.winners).size === d.winners.length
+    && optional(d.transitions, v => isInt(v, 0, Number.MAX_SAFE_INTEGER)) && optional(d.sixesInRow, v => isInt(v, 0, Number.MAX_SAFE_INTEGER))
+    && optional(d.pendingNames, v => isSix(v, isName)) && optional(d.pendingKinds, v => isSix(v, isKind))
+    && !d.pendingNames === !d.pendingKinds
+    && optional(d.pendingRules, isRules) && optional(d.pendingBoard, isBoard)
+    && optional(d.boardChangeRejected, v => typeof v === 'boolean');
 }
 
 /** true, wenn nur Regeln des Originals verwendet werden (dann passt der Stand ins ERG-Format). */

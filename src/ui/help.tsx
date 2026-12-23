@@ -50,7 +50,7 @@ const TOPICS: Record<HelpTopic, { title: string; body: preact.JSX.Element }> = {
           <dt>Ziehen</dt><dd>Eine hervorgehobene Figur oder ihr Zielfeld anklicken. Tastatur: Tab wählt eine Figur, Enter zieht.</dd>
           <dt>Rückgängig</dt><dd>Strg+Z oder „Zurück“: nimmt zuerst den letzten Figurenzug zurück (der Wurf bleibt), beim nächsten Mal auch den Wurf – beliebig oft, bis zum Spielanfang, auch während die Computer ziehen.</dd>
           <dt>Speichern</dt><dd>Das Spiel wird automatisch gesichert und beim nächsten Öffnen fortgesetzt.
-            Wird eine Partie durch ein neues Spiel oder Laden ersetzt, landet sie automatisch unter „Laden“ (die letzten fünf). „Speichern“ legt zusätzlich einen benannten Spielstand in der App ab, „Laden“ holt ihn zurück. Dateien (.ERG wie im Original) gibt es dort unter Exportieren/Importieren.</dd>
+            Wird eine Partie durch ein neues Spiel oder Laden ersetzt, landet sie automatisch unter „Laden“ und bleibt dort, bis du sie löschst. „Speichern“ legt zusätzlich einen benannten Spielstand in der App ab, „Laden“ holt ihn zurück. Dateien (.ERG wie im Original) gibt es dort unter Exportieren/Importieren.</dd>
           <dt>Tasten</dt><dd>F1 Hilfe · F2 Neues Spiel · Strg+S speichern · Strg+O laden</dd>
         </dl>
       </>

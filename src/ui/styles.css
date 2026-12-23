@@ -23,8 +23,9 @@ body { background: #fff; font: var(--ui-font); color: #000; overscroll-behavior:
 .cursor-figure .piece.movable, .cursor-figure .target { cursor: url(/cursors/MAUSFIG.cur), pointer; }
 
 /* ---------- Brett ---------- */
-.piece .pulse { fill: rgba(255, 255, 255, 0.55); stroke: #000; stroke-width: 2.5; stroke-dasharray: 7 5; animation: march 1.2s linear infinite; }
-@keyframes march { to { stroke-dashoffset: -24; } }
+.piece .pulse { fill: rgba(255, 255, 255, 0.55); stroke: #000; stroke-width: 2.5; stroke-dasharray: 7 5; transform-box: fill-box; transform-origin: center; animation: march 9s linear infinite; }
+/* Drehen statt stroke-dashoffset: sieht gleich aus, läuft aber auf der Grafikkarte (rund 5 statt 100 ms Rechenzeit je Sekunde). */
+@keyframes march { to { transform: rotate(1turn); } }
 .piece.movable:hover .pulse { stroke-width: 3.5; fill: rgba(255, 255, 255, 0.85); }
 .target-ring { fill: none; stroke: #000; stroke-width: 3; stroke-dasharray: 6 5; }
 .target-capture { stroke: #c00000; stroke-width: 5; stroke-linecap: round; }
@@ -36,6 +37,8 @@ body { background: #fff; font: var(--ui-font); color: #000; overscroll-behavior:
 .status { font: bold 18px Arial, Helvetica, sans-serif; text-anchor: middle; fill: #000; }
 .status.portrait { font-size: 28px; text-anchor: start; fill: #303030; }
 .status-sub { font: bold 14px Arial, Helvetica, sans-serif; text-anchor: middle; fill: #c00000; }
+/* Ziehende und fliegende Figuren liegen in einer eigenen Ebene und gleiten vom Startfeld los. */
+@keyframes travel { from { transform: var(--from); } }
 /* Geschlagene Figur fliegt im Bogen zurück: groß werden, drehen, Schatten, landen. */
 .piece.flying .body { animation: fly var(--fly) ease-in-out; }
 @keyframes fly {
@@ -89,6 +92,10 @@ body { background: #fff; font: var(--ui-font); color: #000; overscroll-behavior:
 .toolbar.rail .tb-more-wrap { flex: none; position: static; }
 .toolbar.rail .tb-more { left: calc(100% + 6px); right: auto; top: 6px; bottom: auto; max-height: calc(100dvh - 20px); overflow-y: auto; }
 .toolbar.rail .tb-more .tb-label { display: inline; }
+
+/* Rettungsschirm nach einem Anzeigefehler */
+.crash { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 20px; background: var(--steel); text-align: center; }
+.crash p { margin: 0; max-width: 34em; }
 
 /* ---------- BWCC-Dialoge ---------- */
 .bw-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.18); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 8px; }
@@ -176,6 +183,6 @@ body { background: #fff; font: var(--ui-font); color: #000; overscroll-behavior:
 
 @media (prefers-reduced-motion: reduce) {
   .piece.flying .body { animation: none; }
-  .piece { transition: none !important; }
+  .piece { transition: none !important; animation: none !important; }
   .piece .pulse { animation: none; }
 }

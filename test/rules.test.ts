@@ -2,41 +2,12 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { readErg, writeErg, InvalidSaveError } from '../src/core/erg';
-import { Game, Kind, rules, type Rules } from '../src/core/game';
+import { Game, Kind, rules } from '../src/core/game';
 import { OriginalRandom } from '../src/core/random';
 import { chooseMove, chooseOriginal, originalScore } from '../src/core/strategy';
-import { originalLegalMoves } from './originalMoveCheck';
+import { check, moves, position, range, seeded } from './helpers';
 
 const exampleBytes = new Uint8Array(readFileSync(new URL('./fixtures/BEISPIEL.ERG', import.meta.url)));
-
-/** Reproduzierbarer Zufall für Testpartien (mulberry32). */
-function seeded(seed: number) {
-  let a = seed >>> 0;
-  const next = () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-  return { next, int: (min: number, max: number) => min + Math.floor(next() * (max - min)), bool: () => next() < 0.5 };
-}
-const randomRules = (r: ReturnType<typeof seeded>): Rules => rules({
-  rest: r.bool(), capture: r.bool(), hard: r.bool(), absolute: r.bool(), noJump: r.bool(), enterOnOne: r.bool(), repeatOnOne: r.bool(),
-});
-
-function position(own: number[], die: number, r: Partial<Rules> = {}, ...opponents: [number, number, number][]) {
-  const state = new Game();
-  state.rules = rules(r);
-  own.forEach((at, i) => state.setPosition(0, i, at));
-  for (const [p, i, d] of opponents) state.setPosition(p, i, d);
-  state.roll(die);
-  return state;
-}
-const moves = (state: Game) => state.legalMoves();
-/** Schnelle Prüfung für heiße Schleifen (expect ist dort zu langsam). */
-function check(condition: boolean, message: string) { if (!condition) throw new Error(message); }
-const range = (n: number, from = 0) => Array.from({ length: n }, (_, i) => from + i);
 
 describe('ERG-Spielstände', () => {
   it('liest BEISPIEL.ERG und schreibt alle Zustandsbytes identisch zurück', () => {
@@ -381,79 +352,6 @@ describe('Zugabgleich nach Änderungen', () => {
   });
 });
 
-describe('Abgleich mit der Originalroutine seg13', () => {
-  it('20 komplette Sechs-Spieler-Partien mit Sonderregeln', () => {
-    for (let seed = 0; seed < 20; seed++) {
-      const state = new Game(6);
-      state.rules = rules({ rest: true, capture: true, hard: seed % 2 === 0, absolute: seed % 2 === 1, noJump: true, enterOnOne: true, repeatOnOne: true });
-      const r = seeded(seed);
-      for (let turn = 0; turn < 50000 && !state.finished; turn++) {
-        state.roll(r.int(1, 7));
-        const legal = state.legalMoves();
-        if (legal.length === 0) state.pass(); else state.move(legal[r.int(0, legal.length)]);
-        const occupied = new Set<number>();
-        for (let p = 0; p < 6; p++)
-          for (let i = 0; i < 4; i++) {
-            const at = state.position(p, i);
-            check(at >= -1 && at <= 51, 'Sechserbrett: Grenzen.');
-            if (at >= 0 && at < 48) { check(!occupied.has(state.square(p, at)), 'Sechserbrett: Feldbelegung.'); occupied.add(state.square(p, at)); }
-          }
-      }
-      expect(new Set(state.winners).size).toBe(6);
-    }
-  });
-
-  it('Schlagen beim Raussetzen erlaubt jeden Schlagzug (seg13:0dc7)', () => {
-    expect(moves(position([5, -1, -1, -1], 6, { capture: true }, [3, 0, 10], [1, 0, 1]))).toEqual([0, 1, 2, 3]);
-    expect(moves(position([5, -1, -1, -1], 6, { capture: true, hard: true }, [3, 0, 10], [1, 0, 1]))).toEqual([0, 1, 2, 3]);
-    expect(moves(position([5, -1, -1, -1], 6, {}, [3, 0, 10], [1, 0, 1]))).toEqual([1, 2, 3]);
-    expect(moves(position([5, -1, -1, -1], 6, { capture: true }, [1, 0, 1]))).toEqual([1, 2, 3]);
-  });
-
-  it('Randfall seg13:0e32 (Figur auf dem letzten Bahnfeld) wird bewusst nicht nachgebildet', () => {
-    const phantom = position([39, 5, -1, -1], 2, { capture: true }, [3, 0, 11]);
-    expect(phantom.legalMoves()).toEqual([0, 1]);
-    expect(originalLegalMoves(phantom)).toEqual([]);
-    expect(originalLegalMoves(phantom, false)).toEqual([0, 1]);
-  });
-
-  it('identisch mit seg13:1140/043d/0e32 in 200000 Stellungen', () => {
-    const r = seeded(20261102);
-    let quirk = 0;
-    for (let sample = 0; sample < 200_000; sample++) {
-      const players = r.bool() ? 4 : 6;
-      const state = new Game(players);
-      state.rules = randomRules(r);
-      const track = state.trackLength, stride = track / players, me = r.int(0, players), die = r.int(1, 7);
-      const used = new Set<number>();
-      for (let p = 0; p < players; p++) {
-        if (p !== me && r.int(0, 5) === 0) { state.kinds[p] = Kind.Inactive; continue; }
-        const usedGoal = new Set<number>();
-        for (let i = 0; i < 4; i++) {
-          const kind = r.int(0, 10);
-          if (kind < 3) continue;
-          if (kind < 5) { const slot = r.int(0, 4); if (!usedGoal.has(slot)) { usedGoal.add(slot); state.setPosition(p, i, track + slot); } continue; }
-          let distance = r.int(0, track);
-          if (r.bool()) {
-            const hot = p === me ? [0, die, 2 * die, 3 * die, track - 1, track - 2, track - die] : [0, die, 2 * die, 3 * die, 3, 4];
-            distance = (me * stride + hot[r.int(0, hot.length)] - p * stride + 2 * track) % track;
-          }
-          const sq = state.square(p, distance);
-          if (!used.has(sq)) { used.add(sq); state.setPosition(p, i, distance); }
-        }
-      }
-      state.restoreTurn(me, die, true, 1);
-      const native = state.legalMoves();
-      check(native.join() === originalLegalMoves(state, false).join(), `Zugprüfung weicht von seg13:043d ab: ${players} Spieler, Spieler ${me + 1}, Wurf ${die}, ${JSON.stringify(state.rules)}`);
-      if (JSON.stringify(native) !== JSON.stringify(originalLegalMoves(state))) {
-        quirk++;
-        check(state.rules.capture && range(4).some(i => state.position(me, i) === track - 1), 'Abweichung außerhalb des Randfalls seg13:0e32.');
-      }
-    }
-    expect(quirk).toBeGreaterThan(0);
-  });
-});
-
 describe('Neue Funktionen', () => {
   it('Snapshot und Wiederherstellung sind verlustfrei (Rückgängig, Autosave)', () => {
     const g = readErg(exampleBytes);
@@ -501,22 +399,5 @@ describe('Neue Funktionen', () => {
       }
       expect(g.finished).toBe(true);
     }
-  });
-
-  it('Schwer gewinnt meistens gegen Normal und Leicht', () => {
-    let hardWins = 0;
-    const games = 200;
-    for (let seed = 0; seed < games; seed++) {
-      const g = new Game(4, seed % 4), r = seeded(1000 + seed);
-      g.rules = rules({ firstWinnerEnds: true });
-      g.kinds.fill(Kind.Computer);
-      const strengths = ['hard', 'normal', 'easy', 'normal'] as const;
-      for (let turn = 0; turn < 50000 && !g.finished; turn++) {
-        g.roll(r.int(1, 7));
-        if (g.legalMoves().length === 0) g.pass(); else g.move(chooseMove(g, strengths[g.player], r.next));
-      }
-      if (g.winner === 0) hardWins++;
-    }
-    expect(hardWins / games).toBeGreaterThan(0.3);   // Zufall wäre 0,25
   });
 });

@@ -1,6 +1,7 @@
 // Die zwölf Spielfiguren (GRAPH03) als Vektorgrafik: je Farbe ein fröhliches Gesicht
 // (auf dem Brett) und ein trauriges (im Haus und beim Rauswurf). Koordinaten 0..100.
 import type { JSX } from 'preact';
+import { memo } from 'preact/compat';
 import { PLAYERS } from '../theme';
 
 const ink = { stroke: '#000', strokeWidth: 3, fill: 'none', strokeLinecap: 'round', strokeLinejoin: 'round' } as const;
@@ -132,14 +133,14 @@ const features: Record<string, () => JSX.Element> = {
   ),
 };
 
-export function Face({ player, sad = false }: { player: number; sad?: boolean }) {
+export const Face = memo(function Face({ player, sad = false }: { player: number; sad?: boolean }) {
   return (
     <g>
       <circle cx={50} cy={50} r={47} fill={PLAYERS[player].fill} stroke="#000" strokeWidth={4} />
       {features[`${player}${sad ? 's' : 'h'}`]()}
     </g>
   );
-}
+});
 
 /** Farbenblind-Symbol (weiß umrandet, gut sichtbar auf jeder Spielerfarbe). */
 export function Symbol({ player, size = 26 }: { player: number; size?: number }) {

@@ -88,8 +88,8 @@ npm test          # Regeltests (inkl. Abgleich mit der Originalroutine in 200 00
 npm run build     # dist/
 npm start         # liefert dist/ auf Port 8080 aus (PORT überschreibbar)
 npm run standalone # dist-standalone/Aerger.html: alles in einer Datei, läuft per Doppelklick
-npm run e2e       # Ablauftest im lokalen Chrome gegen http://localhost:4173 (vorher: npx vite preview)
-npm run shots     # Bildschirmfotos in mehreren Fenstergrößen, prüft auf Scrollbalken
+npm run e2e       # Ablauftests im lokalen Chrome gegen dist/ (vorher: npm run build; startet selbst einen Server)
+npm run shots     # Bildschirmfotos in mehreren Fenstergrößen, prüft auf Scrollbalken (vorher: npx vite preview)
 npm run bench     # Stärkevergleich der Computergegner
 ```
 
@@ -108,9 +108,13 @@ Docker: `docker build -t aerger . && docker run -p 8080:8080 aerger`.
   Autosave, Statistik), `Stage.tsx` (SVG-Spielfläche, ins Fenster eingepasst), `Toolbar.tsx`
   (einklappbare Leiste am Rand bzw. unten), `svg/` (Brett, Würfel, Figuren),
   `bwcc.tsx` + `dialogs.tsx` (Dialoge im Stil der Borland-Controls), `sound.ts` (Web Audio).
-- `test` – Regeltests (Vitest), `originalMoveCheck.ts` als Orakel (die übersetzte Zugprüfung
-  des Originals), `e2e/` Browser-Tests.
-- `server/server.mjs` – abhängigkeitsfreier Webserver für den Container.
+  `storage.ts` hält Partie, Verlauf, Spielstände und Statistik im Browser-Speicher; Beschädigtes wird
+  aufgehoben statt gelöscht.
+- `src/sw.js` – Offline-Betrieb; `vite.config.ts` setzt beim Bauen Fassung und Dateiliste ein. Eine neue
+  Fassung lädt im Hintergrund und gilt ab dem nächsten Start (auf dem Titelbild sofort).
+- `test` – Regel-, Speicher- und Servertests (Vitest), `originalMoveCheck.ts` als Orakel (die übersetzte
+  Zugprüfung des Originals), `e2e/` Browser-Tests.
+- `server/server.mjs` – abhängigkeitsfreier Webserver für den Container; liest `dist/` beim Start ein.
 - `public/sounds` – die 14 Originalklänge aus `SOUNDS.DAT`.
 
 Der Verlauf der Umbauentscheidungen steht in [MODERNISIERUNG.md](MODERNISIERUNG.md).

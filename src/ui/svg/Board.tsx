@@ -113,14 +113,14 @@ const PIPS: Record<number, Pt[]> = {
 };
 
 /** Würfel mit rautenförmigen Augen (GRAPH04), Koordinaten 0..100. */
-export function Die({ value }: { value: number }) {
+export const Die = memo(function Die({ value }: { value: number }) {
   return (
     <g>
       <rect x={3} y={3} width={94} height={94} rx={18} fill="#fff" stroke="#000" strokeWidth={5} />
       {PIPS[value]?.map(([x, y]) => <path key={`${x}-${y}`} d={`M${x} ${y - 8.5}l8.5 8.5l-8.5 8.5l-8.5 -8.5z`} fill="#000" />)}
     </g>
   );
-}
+});
 
 /** Titelbild (nach GRAPH01): Viererbrett mit großem, plastischem Schriftzug in Schwarzgrau. */
 export const Title = memo(function Title() {

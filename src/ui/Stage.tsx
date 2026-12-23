@@ -1,15 +1,14 @@
 // Spielfläche als eine SVG-Grafik. Querformat: Originalanordnung des 700er-Fensters
 // (Brett bei 2,2, Spielerfeld und Würfel rechts, PlayerPanelLayout 700). Hochformat:
 // Spielerfeld unter dem Brett.
+import { memo } from 'preact/compat';
 import { useState } from 'preact/hooks';
 import { geometry, origin } from '../core/board';
 import { Kind, type Game } from '../core/game';
-import { FLY_MS, type Controller, type View } from './controller';
+import { FLY_MS, STEP, type Controller, type View } from './controller';
 import { BoardBackground, Die, RestCorners, Title } from './svg/Board';
 import { Face, Symbol } from './svg/Face';
 
-
-const STEP_MS = [500, 200, 100, 0];
 
 export const LANDSCAPE = { width: 860, height: 704 };
 export const PORTRAIT = { width: 704, height: 866 };
@@ -22,24 +21,28 @@ function fit(area: Props['area'], w: number, h: number) {
   return { width: `${Math.floor(w * scale)}px`, height: `${Math.floor(h * scale)}px` };
 }
 
-function Piece({ game, view, player, piece, colorblind, highlight, onClick, onHover, speed }: {
-  game: Game; view: View; player: number; piece: number; colorblind: boolean; highlight: boolean; speed: number;
-  onClick?: () => void; onHover?: (on: boolean) => void;
-}) {
-  const geo = geometry(game.playerCount);
-  const moving = view.moving && view.moving.player === player && view.moving.piece === piece ? view.moving : null;
-  const position = moving ? moving.position : game.position(player, piece);
-  const [x, y] = origin(game, player, piece, position);
-  const victim = view.victim?.player === player && view.victim.piece === piece;
-  const flying = view.flying?.player === player && view.flying.piece === piece;
-  const sad = position < 0 || victim;
-  const size = geo.fieldSize;
-  const duration = flying ? FLY_MS[speed] : moving ? Math.min(STEP_MS[speed] * 0.75, 160) : 420;
+interface PieceProps {
+  controller: Controller; player: number; piece: number; size: number; x: number; y: number;
+  /** Startpunkt einer Figur, die gerade zieht oder ins Haus fliegt: sie liegt dafür in einer eigenen
+   *  Ebene über den anderen und gleitet von dort los. */
+  fromX?: number; fromY?: number;
+  sad: boolean; flying: boolean; duration: number; colorblind: boolean;
+  /** Darf gerade gezogen werden. */
+  mine: boolean; highlight: boolean; onHover: (piece: number) => void;
+}
+
+/** Nur einfache Werte als Eigenschaften: so zeichnet ein Schritt bloß die Figur neu, die sich ändert. */
+const Piece = memo(function Piece({ controller, player, piece, size, x, y, fromX, fromY, sad, flying, duration, colorblind, mine, highlight, onHover }: PieceProps) {
+  const easing = flying ? 'cubic-bezier(.3,.1,.3,1)' : 'ease-out';
+  const travels = fromX !== undefined && duration > 0;
   return (
     <g class={`piece${highlight ? ' movable' : ''}${flying ? ' flying' : ''}`}
-      style={{ transform: `translate(${x}px, ${y}px)`, transition: `transform ${duration}ms ${flying ? 'cubic-bezier(.3,.1,.3,1)' : 'ease-out'}`, '--fly': `${duration}ms` }}
-      onClick={onClick ? (e) => { e.stopPropagation(); onClick(); } : undefined}
-      onPointerEnter={onHover ? () => onHover(true) : undefined} onPointerLeave={onHover ? () => onHover(false) : undefined}>
+      style={{
+        transform: `translate(${x}px, ${y}px)`, transition: `transform ${duration}ms ${easing}`, '--fly': `${duration}ms`,
+        '--from': travels ? `translate(${fromX}px, ${fromY}px)` : undefined, animation: travels ? `travel ${duration}ms ${easing}` : undefined,
+      }}
+      onClick={mine ? (e) => { e.stopPropagation(); controller.moveRequest(piece); } : undefined}
+      onPointerEnter={mine ? () => onHover(piece) : undefined} onPointerLeave={mine ? () => onHover(-1) : undefined}>
       {highlight && <circle class="pulse" cx={size / 2} cy={size / 2} r={size / 2 + 3} />}
       <g class="body" style={{ transformOrigin: `${size / 2}px ${size / 2}px` }}>
         <g transform={`scale(${size / 100})`}><Face player={player} sad={sad} /></g>
@@ -47,7 +50,7 @@ function Piece({ game, view, player, piece, colorblind, highlight, onClick, onHo
       {colorblind && <g transform={`translate(${size * 0.83} ${size * 0.83})`}><Symbol player={player} size={size * 0.34} /></g>}
     </g>
   );
-}
+});
 
 export function Stage({ controller, view, portrait, area }: Props) {
   const [hover, setHover] = useState(-1);
@@ -81,14 +84,20 @@ export function Stage({ controller, view, portrait, area }: Props) {
     if (game.kinds[p] === Kind.Inactive) continue;
     for (let i = 0; i < 4; i++) {
       const mine = human && p === game.player && moves.includes(i);
+      const moving = view.moving?.player === p && view.moving.piece === i ? view.moving : null;
+      const flying = !moving && view.flying?.player === p && view.flying.piece === i ? view.flying : null;
+      const position = moving ? moving.position : game.position(p, i);
+      const [x, y] = origin(game, p, i, position);
+      const travel = moving ?? flying;
+      const start = travel ? origin(game, p, i, travel.from) : null;
       const el = (
-        <Piece key={`${p}-${i}`} game={game} view={view} player={p} piece={i} colorblind={s.colorblind} speed={speed}
-          highlight={mine && s.showMoves}
-          onClick={mine ? () => controller.moveRequest(i) : undefined}
-          onHover={mine ? (on) => setHover(on ? i : -1) : undefined} />
+        <Piece key={`${p}-${i}`} controller={controller} player={p} piece={i} size={geo.fieldSize} x={x} y={y} fromX={start?.[0]} fromY={start?.[1]}
+          sad={position < 0 || (view.victim?.player === p && view.victim.piece === i)} flying={flying !== null}
+          duration={flying ? FLY_MS[speed] : moving ? Math.min(STEP[speed] * 0.75, 160) : speed < 3 ? 420 : 0}
+          colorblind={s.colorblind} mine={mine} highlight={mine && s.showMoves} onHover={setHover} />
       );
-      if (view.moving?.player === p && view.moving.piece === i) movingPiece = el;
-      else if (view.flying?.player === p && view.flying.piece === i) flyingPiece = el;   // fliegt über allem
+      if (moving) movingPiece = el;
+      else if (flying) flyingPiece = el;   // fliegt über allem
       else pieces.push(el);
     }
   }

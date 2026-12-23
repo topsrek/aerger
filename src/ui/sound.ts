@@ -6,6 +6,9 @@
 export const SOUND = { welcome: 1, roll: 2, capture: 3, home: 4, enter: 5, step: 6, winner: 7, info: 8 } as const;
 const SPEECH = new Set([1, 9, 10, 11, 12, 13, 14]);
 
+/** Klänge, die erst so spät geladen sind, passen nicht mehr zum Geschehen (ms). */
+const TOO_LATE = 400;
+
 export interface SoundSettings { speech: boolean; effects: boolean; volume: number }
 
 export class SoundPlayer {
@@ -13,6 +16,7 @@ export class SoundPlayer {
   private gain: GainNode | null = null;
   private buffers = new Map<number, AudioBuffer>();
   private loading: Promise<void> | null = null;
+  private loaded = false;
   private pendingWelcome = false;
   private welcomeTimer = 0;
   private unlocked = false;
@@ -36,7 +40,9 @@ export class SoundPlayer {
     const ctx = this.ensureContext();
     if (!ctx) return;
     this.unlocked = true;
-    if (ctx.state === 'suspended') void ctx.resume();
+    // Nicht nur „suspended“: iOS meldet nach einem Anruf oder Sperren „interrupted“.
+    if (ctx.state !== 'running') void ctx.resume().catch(() => {});
+    if (this.loaded && this.buffers.size < 14) this.loading = this.load();   // beim ersten Mal kein Netz: nachholen
     if (this.pendingWelcome) {
       this.pendingWelcome = false;
       // Kurz warten: löst dieselbe Aktion selbst einen Klang aus (z. B. Würfeln), entfällt der Gruß,
@@ -64,7 +70,9 @@ export class SoundPlayer {
 
   private async load() {
     const ctx = this.context!;
+    this.loaded = false;
     await Promise.all(Array.from({ length: 14 }, async (_, i) => {
+      if (this.buffers.has(i + 1)) return;
       try {
         // Einzeldatei-Fassung (scripts/standalone.mjs): Klänge stecken als Base64 in der Seite.
         const embedded = (globalThis as { AERGER_SOUNDS?: string[] }).AERGER_SOUNDS?.[i];
@@ -74,6 +82,7 @@ export class SoundPlayer {
         this.buffers.set(i + 1, await ctx.decodeAudioData(bytes));
       } catch { /* ohne diesen Klang weiterspielen */ }
     }));
+    this.loaded = true;
   }
 
   play(sample: number) {
@@ -91,6 +100,8 @@ export class SoundPlayer {
       source.connect(this.gain);
       source.start();
     };
-    if (this.buffers.has(sample)) start(); else void this.loading?.then(start);
+    if (this.buffers.has(sample)) { start(); return; }
+    const asked = performance.now();
+    void this.loading?.then(() => { if (sample === SOUND.welcome || performance.now() - asked < TOO_LATE) start(); });
   }
 }

@@ -2,17 +2,18 @@
 // Statistik und Klänge. Zeiten aus dem Original (DS:0124, DS:010c, seg05); anders als dort
 // wartet der Ablauf nicht auf das Ende eines Klangs.
 import { readErg, writeErg } from '../core/erg';
-import { Game, Kind, type GameData, type Rules } from '../core/game';
+import { Game, Kind, type Rules } from '../core/game';
 import { OriginalRandom } from '../core/random';
 import { chooseMove } from '../core/strategy';
 import { SOUND, SoundPlayer } from './sound';
 import {
-  emptyStats, loadGame, loadSettings, loadSlots, loadStats, saveGame, saveSettings, saveSlots, saveStats,
-  type PlayerSetup, type SaveSlot, type Settings, type Speed, type Stats,
+  clearGame, clearStats, clearUndo, emptyStats, loadGame, loadSettings, loadSlots, loadStats, saveGame, saveSettings, saveSlots,
+  saveStats, saveUndo, takeDamaged,
+  type PlayerSetup, type PlayerStats, type SaveSlot, type Settings, type Speed, type Stats,
 } from './storage';
 
 const ROLL_FRAME = [65, 25, 10, 0];          // seg04:051c, 18 Bilder
-const STEP = [500, 200, 100, 0];             // seg05:0022
+export const STEP = [500, 200, 100, 0];             // seg05:0022
 // Pausen vor Computerschritten. Länger als im Original (DS:010c: 2000/600/200, 1000/500/200,
 // 1200/600/100), damit man den Zügen folgen kann.
 const DELAY_MOVE = [2000, 1000, 400, 0];     // Computer zieht
@@ -20,11 +21,13 @@ const DELAY_RETRY = [1200, 800, 300, 0];     // Computer würfelt erneut
 const DELAY_ROLL = [1600, 1200, 500, 0];     // Computer würfelt (nach dem Spielerwechsel)
 /** Rückgängig reicht bis zum Spielanfang; die Grenze schützt nur den Browser-Speicher. */
 const UNDO_LIMIT = 2000;
-const AUTO_SLOTS = 5;
+/** Nach so vielen Fehlern in Folge hält der Ablauf an, statt sich endlos zu wiederholen. */
+const MAX_FAILURES = 3;
 /** Flugzeit einer geschlagenen Figur zurück ins Haus. */
 export const FLY_MS = [1000, 800, 550, 0];
 
-export type Notice = 'changes' | 'boardRejected' | 'noPlayers' | null;
+export type Notice = 'changes' | 'boardRejected' | 'noPlayers' | 'notSaved' | 'damaged' | 'failure' | null;
+const newRun = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
 export interface View {
   /** Laufende Partie (oder die zuletzt beendete, solange der Titel nicht gezeigt wird). */
@@ -33,14 +36,14 @@ export interface View {
   shownDie: number;
   rolling: boolean;
   /** Figur in Bewegung, mit ihrer aktuellen Zwischenposition. */
-  moving: { player: number; piece: number; position: number } | null;
+  moving: { player: number; piece: number; position: number; from: number } | null;
   /** Geschlagene Figur, die bis zur Ankunft des Angreifers traurig auf ihrem Feld steht. */
   victim: { player: number; piece: number } | null;
   /** Mit Tab gewählte Figur (schwarzer Rahmen wie im Original). */
   selected: number;
   toast: string | null;
   /** Geschlagene Figur auf dem Rückflug ins Haus. */
-  flying: { player: number; piece: number } | null;
+  flying: { player: number; piece: number; from: number } | null;
   winnersOpen: boolean;
   /** Rangliste von Hand geöffnet (mitten im Spiel, ohne neuen Sieger). */
   winnersManual: boolean;
@@ -52,7 +55,14 @@ export class Controller {
   stats: Stats = loadStats();
   readonly sound = new SoundPlayer(() => this.settings);
   view: View = { game: null, playing: false, shownDie: 0, rolling: false, moving: null, victim: null, selected: -1, toast: null, flying: null, winnersOpen: false, winnersManual: false, notice: null };
-  private undoStack: GameData[] = [];
+  private undoStack: string[] = [];
+  /** Der Verlauf hat sich seit dem letzten Sichern geändert. */
+  private undoChanged = false;
+  /** Kennung der Partie: verbindet Spielstand und Verlauf im Speicher. */
+  private run = newRun();
+  private warnedNotSaved = false;
+  private failures = 0;
+  private frame = 0;
   private random = new OriginalRandom(OriginalRandom.seedFromClock(new Date()));
   private listeners = new Set<() => void>();
   private generation = 0;
@@ -69,22 +79,32 @@ export class Controller {
   constructor() {
     const saved = loadGame();
     if (saved) {
-      try {
-        const game = Game.restore(saved.game);
-        if (!game.finished) {
-          this.view.game = game;
-          this.view.playing = true;
-          this.view.shownDie = saved.shownDie;
-          this.undoStack = saved.undo ?? [];
-          this.announcedWinners = game.winners.length;
-        }
-      } catch { saveGame(null); }
+      const game = Game.restore(saved.game);
+      if (!game.finished) {
+        this.view.game = game;
+        this.view.playing = true;
+        this.view.shownDie = saved.shownDie;
+        this.undoStack = saved.undo;
+        this.undoChanged = saved.undo.length > 0;   // unter der neuen Kennung einmal neu schreiben
+        this.announcedWinners = game.winners.length;
+      }
     }
+    loadSlots();
+    if (takeDamaged()) this.view.notice = 'damaged';
   }
 
   // ---------- Beobachtung ----------
   subscribe(listener: () => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
-  private emit() { this.view = { ...this.view }; for (const l of this.listeners) l(); }
+  private emit() {
+    if (this.frame) { cancelAnimationFrame(this.frame); this.frame = 0; }
+    this.view = { ...this.view };
+    for (const l of this.listeners) l();
+  }
+  /** Im Turbo höchstens einmal je Bildschirmbild zeichnen: dort fallen viele Schritte auf ein Bild. */
+  private emitStep(speed: Speed) {
+    if (speed < 3 || typeof requestAnimationFrame === 'undefined') { this.emit(); return; }
+    this.frame ||= requestAnimationFrame(() => { this.frame = 0; this.emit(); });
+  }
 
   get game() { return this.view.game; }
   /** Rückgängig geht jederzeit Schritt für Schritt zurück bis zum Spielanfang. Haltepunkte sind
@@ -139,7 +159,7 @@ export class Controller {
     const s = this.settings;
     const active = s.players.slice(0, s.board).map((p, i) => (p.kind !== Kind.Inactive ? i : -1)).filter(i => i >= 0);
     if (active.length === 0) { this.view.notice = 'noPlayers'; this.emit(); return false; }
-    this.archiveCurrent();
+    const archived = this.archiveCurrent();
     this.cancel();
     // seg02:0d3d zieht Random(Spielerzahl) für den Beginner; wie in der Paritätsversion beginnt
     // der erste aktive Spieler, der Generator bleibt aber im Takt.
@@ -148,9 +168,10 @@ export class Controller {
     game.rules = { ...s.rules };
     s.players.forEach((p, i) => { game.names[i] = p.name; game.kinds[i] = p.kind; });
     this.view = { ...this.view, game, playing: true, shownDie: 0, moving: null, victim: null, flying: null, selected: -1, winnersOpen: false };
-    this.undoStack = [];
+    this.startHistory();
     this.announcedWinners = 0;
     this.repeatRoll = false;
+    if (!archived) this.warnNotSaved();
     this.persist();
     this.emit();
     this.schedule();
@@ -160,15 +181,16 @@ export class Controller {
   /** Spiel beenden (seg04:15ae übernimmt Vormerkungen). */
   endGame() {
     const g = this.view.game;
-    if (g && !g.finished) this.archiveCurrent();
+    const archived = !g || g.finished || this.archiveCurrent();
     this.cancel();
     if (g) {
       const board = g.applyPendingAfterGame();
       if (board) this.updateSettings({ board });
     }
-    this.view = { ...this.view, playing: false, game: null, shownDie: 0, moving: null, victim: null, selected: -1 };
-    this.undoStack = [];
-    saveGame(null);
+    this.view = { ...this.view, playing: false, game: null, shownDie: 0, moving: null, victim: null, flying: null, selected: -1 };
+    this.startHistory();
+    clearGame();
+    if (!archived) this.warnNotSaved();
     this.emit();
   }
 
@@ -176,14 +198,14 @@ export class Controller {
   /** Klick/Taste zum Würfeln. */
   rollRequest() {
     if (!this.humanTurn || this.busy || this.modal || this.view.game!.awaitingMove) return;
-    void this.roll();
+    this.start(this.roll());
   }
 
   /** Klick auf eine Figur des aktuellen Spielers. */
   moveRequest(piece: number) {
     if (!this.humanTurn || this.busy || this.modal) return;
     if (!this.view.game!.legalMoves().includes(piece)) return;
-    void this.move(piece);
+    this.start(this.move(piece));
   }
 
   /** Tab / Enter / Leertaste wie im Original (seg09:0b65, seg04:0412). */
@@ -201,15 +223,19 @@ export class Controller {
     if (sel < 0) this.view.selected = next(0, 1);
     else if (key === 'tab') this.view.selected = next(sel + 1, 1);
     else if (key === 'shift-tab') this.view.selected = next(sel - 1, -1);
-    else if (moves.includes(sel)) { void this.move(sel); return; }
+    else if (moves.includes(sel)) { this.start(this.move(sel)); return; }
     this.emit();
   }
 
   undo() {
     if (!this.canUndo) return;
     this.cancel();
-    const data = this.undoStack.pop()!;
-    const game = Game.restore(data);
+    let game: Game | null = null;
+    // Unlesbare Einträge (beschädigter Speicher) überspringen.
+    while (!game && this.undoStack.length > 0) { try { game = Game.load(JSON.parse(this.undoStack.pop()!)); } catch { /* nächster */ } }
+    this.undoChanged = true;
+    if (!game) { this.persist(); this.emit(); this.schedule(); return; }
+    this.failures = 0;
     // Der Stand vor dem Wurf: der Würfel ist leer (nach Fehlversuchen steht er wie im Original da).
     this.view = { ...this.view, game, shownDie: game.awaitingMove || game.attempts > 0 ? game.die : 0, moving: null, victim: null, flying: null, selected: -1, winnersOpen: false, winnersManual: false };
     this.announcedWinners = game.winners.length;
@@ -266,13 +292,21 @@ export class Controller {
     const g = this.view.game;
     if (!g || !this.view.playing) return;
     const slot: SaveSlot = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name: name.trim() || 'Spielstand', saved: new Date().toISOString(), game: g.snapshot() };
-    saveSlots([slot, ...loadSlots()]);
-    this.showToast('Gespeichert');
+    // Ausdrücklich gespeichert: den Browser bitten, diese Daten nicht von sich aus aufzuräumen.
+    void globalThis.navigator?.storage?.persist?.().catch(() => {});
+    if (this.storeSlots([slot, ...loadSlots()])) this.showToast('Gespeichert'); else this.notify('notSaved');
   }
   deleteSlot(id: string) { saveSlots(loadSlots().filter(s => s.id !== id)); this.emit(); }
   loadSlot(id: string) {
     const slot = loadSlots().find(s => s.id === id);
     if (slot) this.startLoaded(Game.restore(slot.game));
+  }
+  /** Schreibt die Spielstände; reicht der Platz nicht, weicht zuerst der Rückgängig-Verlauf im Speicher. */
+  private storeSlots(slots: SaveSlot[]): boolean {
+    if (saveSlots(slots)) return true;
+    clearUndo();
+    this.undoChanged = true;
+    return saveSlots(slots);
   }
 
   importFile(bytes: Uint8Array) {
@@ -280,32 +314,35 @@ export class Controller {
     if (bytes[0] === 0x7b) {   // '{' – eigenes JSON-Format mit allen Zusatzregeln
       const data = JSON.parse(new TextDecoder().decode(bytes));
       if (data?.format !== 'aerger-2') throw new Error('Unbekanntes Format.');
-      game = Game.restore(data.game);
+      game = Game.load(data.game);
     } else game = readErg(bytes);
     this.startLoaded(game);
   }
 
   private pushUndo(g: Game) {
-    this.undoStack.push(g.snapshot());
+    this.undoStack.push(JSON.stringify(g.snapshot()));
     if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
+    this.undoChanged = true;
   }
+  /** Neue Partie: leerer Verlauf unter neuer Kennung. */
+  private startHistory() { this.undoStack = []; this.undoChanged = true; this.run = newRun(); this.failures = 0; }
 
   /** Sichert die laufende Partie als automatischen Spielstand, bevor sie ersetzt wird
-   *  (neues Spiel, Laden, Beenden) – wie „Weiterspielen“ in Videospielen. */
-  private archiveCurrent() {
+   *  (neues Spiel, Laden, Beenden) – wie „Weiterspielen“ in Videospielen. Alle bleiben erhalten, bis der
+   *  Nutzer sie löscht. Liefert false, wenn das Sichern nicht geklappt hat. */
+  private archiveCurrent(): boolean {
     const g = this.view.game;
-    if (!g || !this.view.playing || (this.undoStack.length === 0 && g.transitions === 0)) return;
+    if (!g || !this.view.playing || (this.undoStack.length === 0 && g.transitions === 0)) return true;
     const data = g.snapshot();
     const slots = loadSlots();
-    if (slots.some(s => s.auto && JSON.stringify(s.game) === JSON.stringify(data))) return;
+    if (slots.some(s => s.auto && JSON.stringify(s.game) === JSON.stringify(data))) return true;
     const names = g.kinds.slice(0, g.playerCount).map((k, p) => k === Kind.Human ? g.names[p] : null).filter(Boolean).join(', ');
     const auto: SaveSlot = { id: `a${Date.now().toString(36)}`, name: `Automatisch gesichert${names ? ` – ${names}` : ''}`, saved: new Date().toISOString(), game: data, auto: true };
-    const autos = [auto, ...slots.filter(s => s.auto)].slice(0, AUTO_SLOTS);
-    saveSlots([...autos, ...slots.filter(s => !s.auto)]);
+    return this.storeSlots([auto, ...slots]);
   }
 
   private startLoaded(game: Game) {
-    this.archiveCurrent();
+    const archived = this.archiveCurrent();
     // seg12:05b5 verwirft beim Laden vorgemerkte Spieleränderungen; Regel- und Brettwechsel bleiben.
     const old = this.view.game;
     if (old && this.view.playing) { game.pendingRules ??= old.pendingRules; game.pendingBoard ??= old.pendingBoard; }
@@ -313,17 +350,36 @@ export class Controller {
     game.reconcileTurn();
     // seg09:0202: nach dem Laden steht der Würfel nur bei offenem Zug oder Fehlversuchen da.
     this.view = { ...this.view, game, playing: true, shownDie: game.awaitingMove || game.attempts > 0 ? game.die : 0, moving: null, victim: null, flying: null, selected: -1, winnersOpen: false };
-    this.undoStack = [];
+    this.startHistory();
     this.announcedWinners = game.winners.length;
+    if (!archived) this.warnNotSaved();
     this.persist();
     this.emit();
     this.schedule();
   }
 
-  resetStats() { this.stats = {}; saveStats(this.stats); this.emit(); }
+  resetStats() { clearStats(); this.stats = loadStats(); this.emit(); }
 
   // ---------- intern ----------
   private notify(notice: Notice) { this.view.notice = notice; this.emit(); }
+  /** Nur einmal je Sitzung: der Hinweis soll das Spiel nicht nach jedem Zug anhalten. */
+  private warnNotSaved() {
+    if (this.warnedNotSaved) return;
+    this.warnedNotSaved = true;
+    this.notify('notSaved');
+  }
+
+  /** Startet einen Ablaufschritt. Ein unerwarteter Fehler darf die Partie nie dauerhaft blockieren. */
+  private start(step: Promise<void>) { step.catch(e => this.recover(e)); }
+  private recover(error: unknown) {
+    console.error(error);
+    this.cancel();
+    this.view.moving = null;
+    this.view.victim = null;
+    if (++this.failures >= MAX_FAILURES) { this.failures = 0; this.notify('failure'); return; }
+    this.emit();
+    this.schedule();
+  }
 
   showToast(text: string, ms = 1600) {
     if (this.toastTimer) clearTimeout(this.toastTimer);
@@ -335,8 +391,12 @@ export class Controller {
 
   private persist() {
     const g = this.view.game;
-    if (!g || !this.view.playing) { saveGame(null); return; }
-    saveGame({ game: g.snapshot(), undo: this.undoStack.slice(-UNDO_LIMIT), shownDie: this.view.shownDie });
+    if (!g || !this.view.playing) { clearGame(); return; }
+    // Der Verlauf kommt zuerst; passt er nicht mehr hinein, zählt der Spielstand mehr.
+    if (this.undoChanged) { if (!saveUndo(this.run, this.undoStack)) clearUndo(); this.undoChanged = false; }
+    if (saveGame(this.run, g.snapshot(), this.view.shownDie)) return;
+    clearUndo();
+    if (!saveGame(this.run, g.snapshot(), this.view.shownDie)) this.warnNotSaved();
   }
 
   private clearTimer() { if (this.timer) { clearTimeout(this.timer); this.timer = null; } }
@@ -349,9 +409,11 @@ export class Controller {
     return new Promise(resolve => setTimeout(() => resolve(token === this.generation), ms));
   }
 
-  private stat(player: number): import('./storage').PlayerStats {
-    const name = this.view.game!.names[player].trim() || `Spieler ${player + 1}`;
-    return (this.stats[name] ??= emptyStats());
+  /** Ändert die Statistik; liest sie vorher frisch, damit ein zweites Fenster nichts überschreibt. */
+  private updateStats(change: (stat: (player: number) => PlayerStats) => void) {
+    this.stats = loadStats();
+    change(player => this.stats[this.view.game!.names[player].trim() || `Spieler ${player + 1}`] ??= emptyStats());
+    saveStats(this.stats);
   }
 
   /** Plant den nächsten Computerschritt bzw. prüft den Zugzustand. */
@@ -374,12 +436,11 @@ export class Controller {
     this.timer = setTimeout(() => {
       this.timer = null;
       if (this.busy || this.modal || !this.view.playing) return;
-      if (!g.awaitingMove) void this.roll();
-      else {
-        const moves = g.legalMoves();
-        if (moves.length === 0) { g.pass(); this.afterTurn(); }
-        else void this.move(chooseMove(g, this.settings.players[g.player].strength));
-      }
+      if (!g.awaitingMove) { this.start(this.roll()); return; }
+      try {
+        if (g.legalMoves().length === 0) { g.pass(); this.afterTurn(); }
+        else this.start(this.move(chooseMove(g, this.settings.players[g.player].strength)));
+      } catch (e) { this.recover(e); }
     }, Math.max(1, delay));
   }
 
@@ -404,9 +465,7 @@ export class Controller {
     const die = this.view.shownDie;
     const entry = g.entryAttempts;
     g.roll(die);
-    const st = this.stat(player);
-    st.rolls++; if (die === 6) st.sixes++;
-    saveStats(this.stats);
+    this.updateStats(stat => { const st = stat(player); st.rolls++; if (die === 6) st.sixes++; });
     if (loud < 2) this.sound.play(8 + die);
     this.busy = false;
     const moves = g.legalMoves();
@@ -419,14 +478,14 @@ export class Controller {
       // seg04:0022 löscht den Würfel beim Spielerwechsel; Wiederholung lässt ihn stehen.
       if (g.transitions !== transitions) this.view.shownDie = 0;
       this.repeatRoll = !g.awaitingMove && g.player === player;
-      this.afterTurn();
+      this.afterTurn(speed);
       return;
     }
     this.repeatRoll = false;
     this.persist();
-    this.emit();
+    this.emitStep(speed);
     if (g.kinds[player] === Kind.Human && this.settings.autoMove && moves.length === 1) {
-      if (await this.sleep(250, token)) void this.move(moves[0]);
+      if (await this.sleep(250, token)) await this.move(moves[0]);
       return;
     }
     this.schedule();
@@ -440,26 +499,26 @@ export class Controller {
     const player = g.player, speed = this.speedOf(player), loud = this.soundSpeed(player, speed);
     const from = g.position(player, piece), to = g.target(piece);
     const victim = g.victim(piece);
+    const victimAt = victim ? g.position(victim[0], victim[1]) : -1;
     if (g.kinds[player] === Kind.Human) this.pushUndo(g);
     this.view.selected = -1;
-    this.view.moving = { player, piece, position: from };
+    this.view.moving = { player, piece, position: from, from };
     if (victim) {
       this.view.victim = { player: victim[0], piece: victim[1] };
       // seg04:12f6/0d5a: Schlagton bei Tempo bis "schnell" (Bahn) bzw. "normal" (Raussetzen).
       if (loud < (from < 0 ? 2 : 3)) this.sound.play(SOUND.capture);
     } else if (from < 0 && loud < 3) this.sound.play(SOUND.enter);
-    this.emit();
     if (from < 0) {
       // Raussetzen ohne Schritte (seg04:0f64).
-      this.view.moving = { player, piece, position: to };
-      this.emit();
+      this.view.moving = { player, piece, position: to, from };
+      this.emitStep(speed);
       if (!(await this.sleep(STEP[speed], token))) return;
     } else {
-      for (let at = from + 1; at <= to; at++) {
-        this.view.moving = { player, piece, position: at };
-        // Ohne Schrittpause (Turbo) nur ein Schrittklang statt vieler gleichzeitiger.
-        if (loud < 3 && (STEP[speed] > 0 || at === to)) this.sound.play(SOUND.step);
-        this.emit();
+      // Ohne Schrittpause (Turbo) gleich aufs Zielfeld.
+      for (let at = STEP[speed] > 0 ? from + 1 : to; at <= to; at++) {
+        this.view.moving = { player, piece, position: at, from };
+        if (loud < 3) this.sound.play(SOUND.step);
+        this.emitStep(speed);
         if (!(await this.sleep(STEP[speed], token))) return;
       }
     }
@@ -468,24 +527,23 @@ export class Controller {
     if (captured && victim && FLY_MS[speed] > 0) {
       // Die geschlagene Figur fliegt sichtbar zurück ins Haus (Stage: Klasse "flying").
       if (this.flyTimer) clearTimeout(this.flyTimer);
-      this.view.flying = { player: victim[0], piece: victim[1] };
+      this.view.flying = { player: victim[0], piece: victim[1], from: victimAt };
       this.flyTimer = setTimeout(() => { this.view.flying = null; this.flyTimer = null; this.emit(); }, FLY_MS[speed]);
     }
     if (captured && victim) {
-      this.stat(player).captures++;
-      this.stat(victim[0]).captured++;
-      saveStats(this.stats);
+      this.updateStats(stat => { stat(player).captures++; stat(victim[0]).captured++; });
     }
     this.view.moving = null;
     this.view.victim = null;
     this.view.shownDie = 0;   // seg04:0b3e löscht den Würfel nach jedem Zug
     this.busy = false;
     this.repeatRoll = false;
-    this.afterTurn();
+    this.afterTurn(speed);
   }
 
-  private afterTurn() {
+  private afterTurn(speed: Speed = 0) {
     const g = this.view.game!;
+    this.failures = 0;
     if (g.winners.length > this.announcedWinners) {
       this.announcedWinners = g.winners.length;
       this.sound.play(SOUND.winner);
@@ -495,19 +553,20 @@ export class Controller {
       return;
     }
     this.persist();
-    this.emit();
+    this.emitStep(speed);
     this.schedule();
   }
 
   private recordResult(g: Game) {
-    for (let p = 0; p < g.playerCount; p++) {
-      if (g.kinds[p] === Kind.Inactive) continue;
-      const st = this.stat(p);
-      st.games++;
-      const place = g.winners.indexOf(p);
-      if (place === 0) st.wins++;
-      if (place >= 0) st.places[place]++;
-    }
-    saveStats(this.stats);
+    this.updateStats(stat => {
+      for (let p = 0; p < g.playerCount; p++) {
+        if (g.kinds[p] === Kind.Inactive) continue;
+        const st = stat(p);
+        st.games++;
+        const place = g.winners.indexOf(p);
+        if (place === 0) st.wins++;
+        if (place >= 0) st.places[place]++;
+      }
+    });
   }
 }

@@ -244,12 +244,19 @@ function slotSummary(slot: SaveSlot) {
 }
 const when = (iso: string) => new Date(iso).toLocaleString('de-AT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
+/** So viele automatische Sicherungen zeigt die Liste, ohne nachzufragen. */
+const SHOWN_AUTOS = 5;
+
 /** Spielstände in der App: speichern unter einem Namen, laden, löschen; Datei nur als Zusatz. */
 export function SavesDialog({ controller, close, mode, onExport, onImport }: DialogProps & { mode: 'save' | 'load'; onExport: () => void; onImport: () => void }) {
   const playing = controller.view.playing;
   const [name, setName] = useState(() => `Spiel vom ${when(new Date().toISOString())}`);
   const [slots, setSlots] = useState(() => controller.slots());
   const [selected, setSelected] = useState<string | null>(slots[0]?.id ?? null);
+  // Automatische Sicherungen bleiben alle erhalten; die älteren stören nur nicht in der Liste.
+  const [allAutos, setAllAutos] = useState(false);
+  const olderAutos = slots.filter(s => s.auto).slice(SHOWN_AUTOS);
+  const shown = allAutos ? slots : slots.filter(s => !olderAutos.includes(s));
   const save = () => { controller.saveSlot(name); close(); };
   const load = () => { if (selected) { controller.loadSlot(selected); close(); } };
   const remove = () => {
@@ -274,7 +281,7 @@ export function SavesDialog({ controller, close, mode, onExport, onImport }: Dia
       <Group title={saving ? 'Bereits gespeichert' : undefined}>
         {slots.length === 0 && <p class="hint">Noch keine Spielstände gespeichert.</p>}
         <div class="slot-list" role="listbox" aria-label="Spielstände">
-          {slots.map(slot => (
+          {shown.map(slot => (
             <button type="button" key={slot.id} role="option" aria-selected={!saving && selected === slot.id}
               class={`slot${slot.auto ? ' auto' : ''}${!saving && selected === slot.id ? ' on' : ''}`} disabled={saving}
               onClick={() => setSelected(slot.id)} onDblClick={() => { setSelected(slot.id); controller.loadSlot(slot.id); close(); }}>
@@ -283,6 +290,7 @@ export function SavesDialog({ controller, close, mode, onExport, onImport }: Dia
             </button>
           ))}
         </div>
+        {!allAutos && olderAutos.length > 0 && <Button kind="plain" label={`Ältere automatische Sicherungen zeigen (${olderAutos.length})`} onClick={() => setAllAutos(true)} />}
       </Group>
       <div class="file-row">
         <span class="dim">Datei (.ERG wie im Original):</span>
